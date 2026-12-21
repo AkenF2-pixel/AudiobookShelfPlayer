@@ -83,7 +83,6 @@ fun PlayerScreen(
     var showEq by remember { mutableStateOf(false) }
     var showSleep by remember { mutableStateOf(false) }
     var showCast by remember { mutableStateOf(false) }
-    var showLink by remember { mutableStateOf(false) }
     var menuOpen by remember { mutableStateOf(false) }
     var bms by remember(book.id) { mutableStateOf(prefs.getStringSet("bm_${book.id}", emptySet())!!.toSet()) }
 
@@ -337,7 +336,6 @@ fun PlayerScreen(
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Medium,
                     modifier = Modifier
-                        .clickable(enabled = !locked) { showLink = true }
                         .padding(horizontal = 8.dp, vertical = 6.dp)
                 )
                 Text(
@@ -349,12 +347,6 @@ fun PlayerScreen(
                         .clickable(enabled = !locked) { showChapters = true }
                         .padding(horizontal = 8.dp, vertical = 6.dp)
                 )
-                IconButton(onClick = { showLink = true }, enabled = !locked) {
-                    RefreshIcon(
-                        Modifier.size(20.dp),
-                        tint = if (locked) AppColors.TextMuted else AppColors.TextPrimary
-                    )
-                }
                 IconButton(onClick = { showCast = true }, enabled = !locked) {
                     CastIcon(tint = if (locked) AppColors.TextMuted else AppColors.TextPrimary)
                 }
@@ -370,10 +362,6 @@ fun PlayerScreen(
                         DropdownMenuItem(
                             text = { Text("Library", color = AppColors.TextPrimary) },
                             onClick = { menuOpen = false; onBackToLibrary() }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Link to tracker", color = AppColors.TextPrimary) },
-                            onClick = { menuOpen = false; showLink = true }
                         )
                         DropdownMenuItem(
                             text = { Text("Playback statistics", color = AppColors.TextPrimary) },
@@ -701,10 +689,6 @@ fun PlayerScreen(
 
     if (showCast) {
         CastDialog(ctx) { showCast = false }
-    }
-
-    if (showLink) {
-        LinkDialog(book, prefs) { showLink = false }
     }
 }
 
@@ -1624,50 +1608,4 @@ private fun CharactersScreen(
     }
 }
 
-@Composable
-fun LinkDialog(book: Book, prefs: SharedPreferences, onClose: () -> Unit) {
-    val t = prefs.getString("gh_token", "").orEmpty()
-    val g = prefs.getString("gh_gist", "").orEmpty()
-    val titles by produceState<List<String>?>(null) {
-        value = if (t.isBlank() || g.isBlank()) emptyList() else withContext(Dispatchers.IO) {
-            try { Tracker.titles(t, g) } catch (e: Exception) { Tracker.status = "Load failed: ${e.message}"; emptyList() }
-        }
-    }
-    val linked = prefs.getString("link_${book.id}", null)
-    Dialog(onDismissRequest = onClose) {
-        Surface(color = AppColors.DialogBg, shape = RoundedCornerShape(2.dp)) {
-            Column(Modifier.fillMaxWidth().padding(20.dp)) {
-                Text("Link to tracker entry", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Medium)
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    if (t.isBlank() || g.isBlank()) "Set the token and gist ID in Settings → Progress tracker sync first."
-                    else Tracker.status.ifEmpty { "Matches by title automatically. Tap an entry to link manually." },
-                    color = AppColors.TextSecondary,
-                    fontSize = 13.sp
-                )
-                TextButton(onClick = { prefs.edit().remove("link_${book.id}").apply(); onClose() }) {
-                    Text("Auto-match by title", color = AppColors.Cyan)
-                }
-                LazyColumn(Modifier.heightIn(max = 260.dp)) {
-                    items(titles ?: emptyList()) { s ->
-                        Text(
-                            s,
-                            color = if (s == linked) AppColors.Cyan else AppColors.TextPrimary,
-                            fontSize = 15.sp,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    prefs.edit().putString("link_${book.id}", s).apply()
-                                    onClose()
-                                }
-                                .padding(vertical = 8.dp, horizontal = 4.dp)
-                        )
-                    }
-                }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    TextButton(onClick = onClose) { Text("CLOSE", color = AppColors.Cyan) }
-                }
-            }
-        }
-    }
-}
+

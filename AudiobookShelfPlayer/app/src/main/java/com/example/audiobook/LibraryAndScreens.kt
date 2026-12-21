@@ -2,9 +2,14 @@ package com.example.audiobook
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -17,14 +22,21 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.documentfile.provider.DocumentFile
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.json.JSONArray
 import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -87,6 +99,7 @@ private fun flattenBooks(entries: List<LibraryEntry>): List<Book> {
     return out
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun LibraryScreen(
     entries: List<LibraryEntry>,
@@ -103,16 +116,45 @@ fun LibraryScreen(
     var searchOpen by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     var sortMode by remember { mutableIntStateOf(0) } // 0 = name, 1 = recent, 2 = length
-    var showTracker by remember { mutableStateOf(false) }
     var showHelp by remember { mutableStateOf(false) }
+    var selectedBook by remember { mutableStateOf<Book?>(null) }
+    var coverSearchBook by remember { mutableStateOf<Book?>(null) }
+    var coverVersion by remember { mutableIntStateOf(0) }
 
     val showSearchBtn = prefs.getBoolean("pref_search", false)
     val showSortBtn = prefs.getBoolean("pref_sort", false)
     val folderViewEnabled = prefs.getBoolean("pref_folder_view", true)
     val lastId = prefs.getString("last", null)
 
-    if (showTracker) TrackerDialog(prefs) { showTracker = false }
     if (showHelp) HelpDialog { showHelp = false }
+
+    if (selectedBook != null) {
+        BookContextMenuDialog(
+            book = selectedBook!!,
+            prefs = prefs,
+            onClose = { selectedBook = null },
+            onDownloadCover = {
+                val b = selectedBook!!
+                selectedBook = null
+                coverSearchBook = b
+            },
+            onCoverUpdated = {
+                coverVersion++
+                onRefresh()
+            }
+        )
+    }
+
+    if (coverSearchBook != null) {
+        CoverDownloaderDialog(
+            book = coverSearchBook!!,
+            onClose = { coverSearchBook = null },
+            onCoverUpdated = {
+                coverVersion++
+                onRefresh()
+            }
+        )
+    }
 
     val currentList: List<LibraryEntry> = remember(entries, folderStack, folderViewEnabled) {
         when {
@@ -222,10 +264,6 @@ fun LibraryScreen(
                     DropdownMenuItem(
                         text = { Text("Playback statistics", color = AppColors.TextPrimary, fontSize = 16.sp) },
                         onClick = { menuOpen = false; onOpenStats() }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Tracker sync", color = AppColors.TextPrimary, fontSize = 16.sp) },
-                        onClick = { menuOpen = false; showTracker = true }
                     )
                     DropdownMenuItem(
                         text = { Text("Help", color = AppColors.TextPrimary, fontSize = 16.sp) },
@@ -348,11 +386,14 @@ fun LibraryScreen(
                                     .fillMaxWidth()
                                     .height(104.dp)
                                     .background(rowBg)
-                                    .clickable { onOpenBook(b) },
+                                    .combinedClickable(
+                                        onClick = { onOpenBook(b) },
+                                        onLongClick = { selectedBook = b }
+                                    ),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Box(Modifier.size(104.dp)) {
-                                    Cover(b.files.first(), Modifier.fillMaxSize())
+                                    Cover(b.id, b.files.first(), Modifier.fillMaxSize(), key = coverVersion)
                                     if (done > 0L) {
                                         Box(
                                             Modifier
@@ -422,9 +463,7 @@ fun SettingsScreen(
     var queueBtn by remember { mutableStateOf(prefs.getBoolean("pref_queue", false)) }
     var statsEnabled by remember { mutableStateOf(prefs.getBoolean("pref_stats", true)) }
     var quickScroll by remember { mutableStateOf(prefs.getBoolean("pref_quick_scroll", false)) }
-    var showTracker by remember { mutableStateOf(false) }
-
-    if (showTracker) TrackerDialog(prefs) { showTracker = false }
+    var dontMergeM4b by remember { mutableStateOf(prefs.getBoolean("pref_dont_merge_m4b", false)) }
 
     val folderDisplay = remember(rootUri) {
         if (rootUri == null) "Not selected"
@@ -459,10 +498,15 @@ fun SettingsScreen(
 
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
             SettingsActionRow("Root folder", folderDisplay, onPickFolder)
-            SettingsActionRow(
-                "Progress tracker sync",
-                prefs.getString("gh_gist", "")?.takeIf { it.isNotBlank() }?.let { "Gist: $it" } ?: "Not configured"
-            ) { showTracker = true }
+            SettingsCheckRow(
+                title = "Do not merge M4B files",
+                subtitle = "Treat each M4B file in a folder as an individual audiobook instead of merging them",
+                checked = dontMergeM4b,
+                onToggle = { v ->
+                    dontMergeM4b = v
+                    prefs.edit().putBoolean("pref_dont_merge_m4b", v).apply()
+                }
+            )
             SettingsCheckRow(
                 title = "Hide books from other apps",
                 subtitle = "Hide books from other media players and photo galleries by creating a \".nomedia\" file in the root folder",
@@ -706,7 +750,7 @@ fun StatsScreen(
                         .clickable { onOpenBook(b) },
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Cover(b.files.first(), Modifier.size(100.dp))
+                    Cover(b.id, b.files.first(), Modifier.size(100.dp))
                     Column(
                         Modifier
                             .weight(1f)
@@ -736,54 +780,6 @@ fun StatsScreen(
 }
 
 @Composable
-fun TrackerDialog(prefs: SharedPreferences, onClose: () -> Unit) {
-    var token by remember { mutableStateOf(prefs.getString("gh_token", "").orEmpty()) }
-    var gist by remember { mutableStateOf(prefs.getString("gh_gist", "").orEmpty()) }
-    Dialog(onDismissRequest = onClose) {
-        Surface(color = AppColors.DialogBg, shape = RoundedCornerShape(2.dp)) {
-            Column(Modifier.fillMaxWidth().padding(20.dp)) {
-                Text("Progress tracker sync", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Medium)
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    "Use the same GitHub token and gist ID as your tracker.",
-                    color = AppColors.TextSecondary,
-                    fontSize = 13.sp
-                )
-                Spacer(Modifier.height(10.dp))
-                OutlinedTextField(
-                    token,
-                    { token = it },
-                    label = { Text("GitHub token") },
-                    singleLine = true,
-                    visualTransformation = PasswordVisualTransformation(),
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Spacer(Modifier.height(8.dp))
-                OutlinedTextField(
-                    gist,
-                    { gist = it },
-                    label = { Text("Gist ID") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                if (Tracker.status.isNotEmpty()) {
-                    Spacer(Modifier.height(6.dp))
-                    Text(Tracker.status, color = AppColors.TextSecondary, fontSize = 12.sp)
-                }
-                Spacer(Modifier.height(12.dp))
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    TextButton(onClose) { Text("CANCEL", color = AppColors.Cyan) }
-                    TextButton({
-                        prefs.edit().putString("gh_token", token.trim()).putString("gh_gist", gist.trim()).apply()
-                        onClose()
-                    }) { Text("OK", color = AppColors.Cyan) }
-                }
-            }
-        }
-    }
-}
-
-@Composable
 fun HelpDialog(onClose: () -> Unit) {
     Dialog(onDismissRequest = onClose) {
         Surface(color = AppColors.DialogBg, shape = RoundedCornerShape(2.dp)) {
@@ -794,7 +790,7 @@ fun HelpDialog(onClose: () -> Unit) {
                     "• Tap the folder icon to select your audiobooks root folder.\n" +
                         "• Tap a book to play. Tap the cover art to play or pause.\n" +
                         "• Tap the chapter title to jump between embedded chapters, or tap the file name to switch files.\n" +
-                        "• Use Settings → Progress tracker sync to connect your GitHub Gist tracker.",
+                        "• Long press a book to mark it as New, Started, or Finished, or download a cover image.",
                     color = AppColors.TextPrimary,
                     fontSize = 14.sp,
                     lineHeight = 20.sp
@@ -805,5 +801,284 @@ fun HelpDialog(onClose: () -> Unit) {
                 }
             }
         }
+    }
+}
+
+@Composable
+fun BookContextMenuDialog(
+    book: Book,
+    prefs: SharedPreferences,
+    onClose: () -> Unit,
+    onDownloadCover: () -> Unit,
+    onCoverUpdated: () -> Unit
+) {
+    val ctx = LocalContext.current
+    val hasCustom = remember(book.id) { CoverManager.hasCustomCover(ctx, book.id) }
+
+    Dialog(onDismissRequest = onClose) {
+        Surface(color = AppColors.DialogBg, shape = RoundedCornerShape(4.dp)) {
+            Column(Modifier.fillMaxWidth().padding(20.dp)) {
+                Text(
+                    book.title,
+                    color = Color.White,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(Modifier.height(16.dp))
+
+                ContextMenuItem("Mark as New") {
+                    prefs.edit().putString("pos_${book.id}", "0:0").apply()
+                    onCoverUpdated()
+                    onClose()
+                }
+
+                ContextMenuItem("Mark as Started") {
+                    prefs.edit().putString("pos_${book.id}", "0:60000").apply()
+                    onCoverUpdated()
+                    onClose()
+                }
+
+                ContextMenuItem("Mark as Finished") {
+                    val lastIdx = (book.files.size - 1).coerceAtLeast(0)
+                    val lastDur = book.durs.lastOrNull() ?: 0L
+                    prefs.edit().putString("pos_${book.id}", "$lastIdx:$lastDur").apply()
+                    onCoverUpdated()
+                    onClose()
+                }
+
+                HorizontalDivider(Modifier.padding(vertical = 8.dp), color = AppColors.Divider)
+
+                ContextMenuItem("Download cover image") {
+                    onDownloadCover()
+                }
+
+                if (hasCustom) {
+                    ContextMenuItem("Reset to original cover") {
+                        CoverManager.removeCustomCover(ctx, book.id)
+                        onCoverUpdated()
+                        onClose()
+                    }
+                }
+
+                Spacer(Modifier.height(8.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    TextButton(onClick = onClose) {
+                        Text("CANCEL", color = AppColors.Cyan)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ContextMenuItem(text: String, onClick: () -> Unit) {
+    Text(
+        text = text,
+        color = AppColors.TextPrimary,
+        fontSize = 16.sp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(vertical = 12.dp, horizontal = 4.dp)
+    )
+}
+
+@Composable
+fun CoverDownloaderDialog(
+    book: Book,
+    onClose: () -> Unit,
+    onCoverUpdated: () -> Unit
+) {
+    val ctx = LocalContext.current
+    var query by remember { mutableStateOf(book.title) }
+    var customUrl by remember { mutableStateOf("") }
+    var results by remember { mutableStateOf<List<String>>(emptyList()) }
+    var isLoading by remember { mutableStateOf(false) }
+    var isDownloading by remember { mutableStateOf(false) }
+    var statusText by remember { mutableStateOf("") }
+    val scope = rememberCoroutineScope()
+
+    fun searchCovers(searchTerm: String) {
+        if (searchTerm.isBlank()) return
+        isLoading = true
+        statusText = "Searching online covers…"
+        results = emptyList()
+        scope.launch(Dispatchers.IO) {
+            try {
+                val encoded = Uri.encode(searchTerm)
+                val http = OkHttpClient()
+                val url = "https://itunes.apple.com/search?term=$encoded&media=audiobook&limit=12"
+                val req = Request.Builder().url(url).build()
+                http.newCall(req).execute().use { resp ->
+                    val bodyStr = resp.body?.string().orEmpty()
+                    val json = JSONObject(bodyStr)
+                    val arr = json.optJSONArray("results") ?: JSONArray()
+                    val list = mutableListOf<String>()
+                    for (i in 0 until arr.length()) {
+                        val item = arr.getJSONObject(i)
+                        val raw = item.optString("artworkUrl100").ifEmpty { item.optString("artworkUrl60") }
+                        if (raw.isNotBlank()) {
+                            val highRes = raw.replace("100x100bb", "600x600bb").replace("600x600", "600x600")
+                            if (!list.contains(highRes)) list.add(highRes)
+                        }
+                    }
+                    withContext(Dispatchers.Main) {
+                        results = list
+                        isLoading = false
+                        statusText = if (list.isEmpty()) "No covers found. Try editing the search query." else ""
+                    }
+                }
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) {
+                    isLoading = false
+                    statusText = "Search failed: ${e.message}"
+                }
+            }
+        }
+    }
+
+    fun applyCoverFromUrl(imageUrl: String) {
+        if (imageUrl.isBlank()) return
+        isDownloading = true
+        statusText = "Downloading cover image…"
+        scope.launch(Dispatchers.IO) {
+            try {
+                val http = OkHttpClient()
+                val req = Request.Builder().url(imageUrl).build()
+                http.newCall(req).execute().use { resp ->
+                    val bytes = resp.body?.bytes() ?: throw RuntimeException("Empty response body")
+                    val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                        ?: throw RuntimeException("Failed to decode image")
+                    CoverManager.saveCustomCover(ctx, book.id, bitmap)
+                    withContext(Dispatchers.Main) {
+                        isDownloading = false
+                        onCoverUpdated()
+                        onClose()
+                    }
+                }
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) {
+                    isDownloading = false
+                    statusText = "Download failed: ${e.message}"
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        searchCovers(book.title)
+    }
+
+    Dialog(onDismissRequest = onClose) {
+        Surface(color = AppColors.DialogBg, shape = RoundedCornerShape(4.dp)) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp)
+            ) {
+                Text("Download cover image", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Medium)
+                Spacer(Modifier.height(10.dp))
+
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        label = { Text("Search query") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Button(
+                        onClick = { searchCovers(query) },
+                        colors = ButtonDefaults.buttonColors(containerColor = AppColors.Cyan)
+                    ) {
+                        Text("Search", color = Color.Black)
+                    }
+                }
+
+                if (statusText.isNotEmpty()) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(statusText, color = AppColors.TextSecondary, fontSize = 13.sp)
+                }
+
+                if (isLoading || isDownloading) {
+                    Box(Modifier.fillMaxWidth().height(120.dp), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(color = AppColors.Cyan)
+                    }
+                } else if (results.isNotEmpty()) {
+                    Spacer(Modifier.height(12.dp))
+                    Text("Select a cover image:", color = AppColors.TextPrimary, fontSize = 14.sp)
+                    Spacer(Modifier.height(8.dp))
+                    LazyRow(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(140.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        items(results) { imgUrl ->
+                            Box(
+                                Modifier
+                                    .size(120.dp, 140.dp)
+                                    .background(Color.Black, shape = RoundedCornerShape(4.dp))
+                                    .clickable { applyCoverFromUrl(imgUrl) },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                AsyncUrlImage(url = imgUrl, modifier = Modifier.fillMaxSize())
+                            }
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(12.dp))
+                OutlinedTextField(
+                    value = customUrl,
+                    onValueChange = { customUrl = it },
+                    label = { Text("Or paste image URL") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (customUrl.isNotBlank()) {
+                    Spacer(Modifier.height(6.dp))
+                    TextButton(
+                        onClick = { applyCoverFromUrl(customUrl.trim()) },
+                        modifier = Modifier.align(Alignment.End)
+                    ) {
+                        Text("Use URL", color = AppColors.Cyan)
+                    }
+                }
+
+                Spacer(Modifier.height(12.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    TextButton(onClick = onClose) {
+                        Text("CLOSE", color = AppColors.Cyan)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AsyncUrlImage(url: String, modifier: Modifier = Modifier) {
+    val bmp by produceState<Bitmap?>(null, url) {
+        value = withContext(Dispatchers.IO) {
+            try {
+                val http = OkHttpClient()
+                val req = Request.Builder().url(url).build()
+                http.newCall(req).execute().use { resp ->
+                    val bytes = resp.body?.bytes() ?: return@withContext null
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                }
+            } catch (_: Exception) {
+                null
+            }
+        }
+    }
+    Box(modifier, contentAlignment = Alignment.Center) {
+        bmp?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
+            ?: CircularProgressIndicator(Modifier.size(24.dp), color = AppColors.Cyan, strokeWidth = 2.dp)
     }
 }

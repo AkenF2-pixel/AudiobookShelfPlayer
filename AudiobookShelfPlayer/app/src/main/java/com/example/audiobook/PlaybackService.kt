@@ -55,16 +55,15 @@ class PlaybackService : MediaSessionService() {
         exo.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 if (isPlaying) playedId = prefs.getString("cur_id", null)
-                else syncProgress()
+                else savePosition()
             }
 
             override fun onAudioSessionIdChanged(audioSessionId: Int) {
                 initEqualizer(audioSessionId)
             }
         })
-        // Auto-track: save position + push to the tracker every 30 s while playing,
-        // even when the app UI is closed.
-        scope.launch { while (true) { delay(30_000); if (exo.isPlaying) syncProgress() } }
+        // Save position every 30 s while playing, even when the app UI is closed.
+        scope.launch { while (true) { delay(30_000); if (exo.isPlaying) savePosition() } }
     }
 
     private fun applyPlaybackParams() {
@@ -103,33 +102,17 @@ class PlaybackService : MediaSessionService() {
         }
     }
 
-    private fun syncProgress() {
+    private fun savePosition() {
         val id = prefs.getString("cur_id", null) ?: return
         if (playedId != id) return // only track books actually played this session
-        val offs = prefs.getString("cur_offs", "")!!.split(",").mapNotNull { it.toLongOrNull() }
-        if (offs.size < 2) return
-        val idx = exo.currentMediaItemIndex.coerceIn(0, offs.size - 2)
-        val gp = offs[idx] + exo.currentPosition
         prefs.edit().putString("pos_$id", "${exo.currentMediaItemIndex}:${exo.currentPosition}")
             .putString("last", id).apply()
-        val token = prefs.getString("gh_token", "").orEmpty()
-        val gist = prefs.getString("gh_gist", "").orEmpty()
-        if (token.isBlank() || gist.isBlank()) return
-        val pct = (Math.round(gp * 1000.0 / offs.last().coerceAtLeast(1)) / 10.0).coerceIn(0.0, 100.0)
-        Tracker.push(
-            token,
-            gist,
-            prefs.getString("cur_title", "")!!,
-            prefs.getString("link_$id", null),
-            pct,
-            prefs.getBoolean("cur_fresh", false)
-        )
     }
 
     override fun onGetSession(info: MediaSession.ControllerInfo) = session
 
     override fun onDestroy() {
-        syncProgress()
+        savePosition()
         prefs.unregisterOnSharedPreferenceChangeListener(prefListener)
         equalizer?.release()
         equalizer = null
