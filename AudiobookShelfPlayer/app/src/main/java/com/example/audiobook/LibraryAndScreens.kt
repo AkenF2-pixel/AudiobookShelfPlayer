@@ -4,7 +4,10 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.media.MediaMetadataRetriever
 import android.net.Uri
+import java.io.File
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -14,6 +17,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -104,12 +108,16 @@ private fun flattenBooks(entries: List<LibraryEntry>): List<Book> {
 fun LibraryScreen(
     entries: List<LibraryEntry>,
     prefs: SharedPreferences,
+    isScanning: Boolean = false,
+    scanProgressText: String? = null,
     onFolder: () -> Unit,
     onRefresh: () -> Unit,
     onOpenBook: (Book) -> Unit,
     onOpenSettings: () -> Unit,
-    onOpenStats: () -> Unit
+    onOpenStats: () -> Unit,
+    onOpenTierList: () -> Unit
 ) {
+    val ctx = LocalContext.current
     var tab by remember { mutableStateOf(LibraryTab.ALL) }
     var folderStack by remember { mutableStateOf(emptyList<LibraryEntry.FolderEntry>()) }
     var menuOpen by remember { mutableStateOf(false) }
@@ -119,6 +127,13 @@ fun LibraryScreen(
     var showHelp by remember { mutableStateOf(false) }
     var selectedBook by remember { mutableStateOf<Book?>(null) }
     var coverSearchBook by remember { mutableStateOf<Book?>(null) }
+    var showTierSelectorBook by remember { mutableStateOf<Book?>(null) }
+    var showEditLengthBook by remember { mutableStateOf<Book?>(null) }
+    var showMetadataEditBook by remember { mutableStateOf<Book?>(null) }
+    var showMissingDialogBook by remember { mutableStateOf<Book?>(null) }
+    var selectedFolder by remember { mutableStateOf<LibraryEntry.FolderEntry?>(null) }
+    var folderCoverSearch by remember { mutableStateOf<LibraryEntry.FolderEntry?>(null) }
+    var showFilesManagerBook by remember { mutableStateOf<Book?>(null) }
     var coverVersion by remember { mutableIntStateOf(0) }
 
     val showSearchBtn = prefs.getBoolean("pref_search", false)
@@ -127,6 +142,43 @@ fun LibraryScreen(
     val lastId = prefs.getString("last", null)
 
     if (showHelp) HelpDialog { showHelp = false }
+
+    if (selectedFolder != null) {
+        FolderContextMenuDialog(
+            folder = selectedFolder!!,
+            prefs = prefs,
+            onClose = { selectedFolder = null },
+            onDownloadCover = {
+                val f = selectedFolder!!
+                selectedFolder = null
+                folderCoverSearch = f
+            },
+            onCoverUpdated = {
+                coverVersion++
+                onRefresh()
+            }
+        )
+    }
+
+    if (folderCoverSearch != null) {
+        CoverDownloaderDialog(
+            book = Book(folderCoverSearch!!.id, folderCoverSearch!!.name, emptyList(), emptyList()),
+            onClose = { folderCoverSearch = null },
+            onCoverUpdated = {
+                val f = folderCoverSearch
+                if (f != null) {
+                    val tempBookCover = File(ctx.filesDir, "cover_${f.id.hashCode()}.jpg")
+                    val folderCover = File(ctx.filesDir, "folder_cover_${f.id.hashCode()}.jpg")
+                    if (tempBookCover.exists()) {
+                        tempBookCover.copyTo(folderCover, overwrite = true)
+                        CoverManager.saveFolderCover(ctx, f.id, BitmapFactory.decodeFile(folderCover.absolutePath))
+                    }
+                }
+                coverVersion++
+                onRefresh()
+            }
+        )
+    }
 
     if (selectedBook != null) {
         BookContextMenuDialog(
@@ -138,8 +190,108 @@ fun LibraryScreen(
                 selectedBook = null
                 coverSearchBook = b
             },
+            onSetTier = {
+                val b = selectedBook!!
+                selectedBook = null
+                showTierSelectorBook = b
+            },
+            onEditLength = {
+                val b = selectedBook!!
+                selectedBook = null
+                showEditLengthBook = b
+            },
+            onEditMetadata = {
+                val b = selectedBook!!
+                selectedBook = null
+                showMetadataEditBook = b
+            },
+            onManageFiles = {
+                val b = selectedBook!!
+                selectedBook = null
+                showFilesManagerBook = b
+            },
+            onRemoveFromLibrary = {
+                val b = selectedBook!!
+                selectedBook = null
+                val updated = entries.filterNot { e ->
+                    when (e) {
+                        is LibraryEntry.BookEntry -> e.book.id == b.id
+                        is LibraryEntry.FolderEntry -> false
+                    }
+                }
+                saveCachedLibrary(ctx, updated)
+                onRefresh()
+            },
             onCoverUpdated = {
                 coverVersion++
+                onRefresh()
+            }
+        )
+    }
+
+    if (showTierSelectorBook != null) {
+        TierSelectorDialog(
+            book = showTierSelectorBook!!,
+            prefs = prefs,
+            onClose = { showTierSelectorBook = null },
+            onUpdated = {
+                coverVersion++
+                onRefresh()
+            }
+        )
+    }
+
+    if (showEditLengthBook != null) {
+        EditLengthDialog(
+            book = showEditLengthBook!!,
+            prefs = prefs,
+            onClose = { showEditLengthBook = null },
+            onUpdated = {
+                coverVersion++
+                onRefresh()
+            }
+        )
+    }
+
+    if (showFilesManagerBook != null) {
+        BookFilesManagerDialog(
+            book = showFilesManagerBook!!,
+            prefs = prefs,
+            onClose = { showFilesManagerBook = null },
+            onUpdated = {
+                coverVersion++
+                onRefresh()
+            }
+        )
+    }
+
+    if (showMetadataEditBook != null) {
+        M4bMetadataEditorDialog(
+            book = showMetadataEditBook!!,
+            prefs = prefs,
+            onClose = { showMetadataEditBook = null },
+            onUpdated = {
+                coverVersion++
+                onRefresh()
+            }
+        )
+    }
+
+    if (showMissingDialogBook != null) {
+        MissingBookDialog(
+            book = showMissingDialogBook!!,
+            prefs = prefs,
+            onClose = { showMissingDialogBook = null },
+            onRemove = {
+                val b = showMissingDialogBook!!
+                showMissingDialogBook = null
+                val updated = entries.filterNot { e ->
+                    when (e) {
+                        is LibraryEntry.BookEntry -> e.book.id == b.id
+                        is LibraryEntry.FolderEntry -> false
+                    }
+                }
+                saveCachedLibrary(ctx, updated)
                 onRefresh()
             }
         )
@@ -164,7 +316,7 @@ fun LibraryScreen(
         }
     }
 
-    val filtered = remember(currentList, tab, query, sortMode, lastId) {
+    val filtered = remember(currentList, tab, query, sortMode, lastId, coverVersion) {
         val list = currentList.filter { entryMatches(it, prefs, tab, query) }
         when (sortMode) {
             1 -> list.sortedByDescending { e ->
@@ -177,6 +329,12 @@ fun LibraryScreen(
                 when (e) {
                     is LibraryEntry.BookEntry -> e.book.durs.sum()
                     is LibraryEntry.FolderEntry -> flattenBooks(e.children).sumOf { it.durs.sum() }
+                }
+            }
+            3 -> list.sortedBy { e ->
+                when (e) {
+                    is LibraryEntry.BookEntry -> getTierOrder(getBookTier(prefs, e.book.id))
+                    is LibraryEntry.FolderEntry -> flattenBooks(e.children).minOfOrNull { getTierOrder(getBookTier(prefs, it.id)) } ?: 99
                 }
             }
             else -> list
@@ -230,11 +388,12 @@ fun LibraryScreen(
                 }
             }
             if (showSortBtn) {
-                TextButton(onClick = { sortMode = (sortMode + 1) % 3 }) {
+                TextButton(onClick = { sortMode = (sortMode + 1) % 4 }) {
                     Text(
                         when (sortMode) {
                             1 -> "Recent"
                             2 -> "Length"
+                            3 -> "Tier"
                             else -> "A–Z"
                         },
                         color = AppColors.Cyan,
@@ -245,8 +404,16 @@ fun LibraryScreen(
             IconButton(onClick = onFolder) {
                 FolderOutlineIcon(tint = AppColors.Cyan)
             }
-            IconButton(onClick = onRefresh) {
-                RefreshIcon()
+            IconButton(onClick = onRefresh, enabled = !isScanning) {
+                if (isScanning) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(20.dp),
+                        color = AppColors.Cyan,
+                        strokeWidth = 2.dp
+                    )
+                } else {
+                    RefreshIcon()
+                }
             }
             Box {
                 IconButton(onClick = { menuOpen = true }) {
@@ -262,6 +429,10 @@ fun LibraryScreen(
                         onClick = { menuOpen = false; onOpenSettings() }
                     )
                     DropdownMenuItem(
+                        text = { Text("Tier list ranking", color = AppColors.TextPrimary, fontSize = 16.sp) },
+                        onClick = { menuOpen = false; onOpenTierList() }
+                    )
+                    DropdownMenuItem(
                         text = { Text("Playback statistics", color = AppColors.TextPrimary, fontSize = 16.sp) },
                         onClick = { menuOpen = false; onOpenStats() }
                     )
@@ -269,6 +440,34 @@ fun LibraryScreen(
                         text = { Text("Help", color = AppColors.TextPrimary, fontSize = 16.sp) },
                         onClick = { menuOpen = false; showHelp = true }
                     )
+                }
+            }
+        }
+
+        if (isScanning || scanProgressText != null) {
+            Column(Modifier.fillMaxWidth()) {
+                LinearProgressIndicator(
+                    modifier = Modifier.fillMaxWidth().height(3.dp),
+                    color = AppColors.Cyan,
+                    trackColor = Color(0xFF1E262C)
+                )
+                scanProgressText?.let { txt ->
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .background(Color(0xFF141A1E))
+                            .padding(horizontal = 16.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            txt,
+                            color = AppColors.Cyan,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
         }
@@ -341,19 +540,29 @@ fun LibraryScreen(
                 ) { entry ->
                     when (entry) {
                         is LibraryEntry.FolderEntry -> {
+                            val hasFolderBmp = remember(entry.id, coverVersion) {
+                                CoverManager.hasFolderCover(ctx, entry.id)
+                            }
                             Row(
                                 Modifier
                                     .fillMaxWidth()
                                     .height(104.dp)
                                     .background(AppColors.Black)
-                                    .clickable { folderStack = folderStack + entry },
+                                    .combinedClickable(
+                                        onClick = { folderStack = folderStack + entry },
+                                        onLongClick = { selectedFolder = entry }
+                                    ),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Box(
                                     Modifier.size(104.dp),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    FolderFilledIcon(Modifier.size(72.dp))
+                                    if (hasFolderBmp) {
+                                        FolderCover(entry.id, Modifier.fillMaxSize(), key = coverVersion)
+                                    } else {
+                                        FolderFilledIcon(Modifier.size(72.dp))
+                                    }
                                 }
                                 Column(
                                     Modifier
@@ -377,9 +586,10 @@ fun LibraryScreen(
                             val isSelected = lastId == b.id
                             val (done, total, pct) = bookProgress(b, prefs)
                             val rowBg = if (isSelected) AppColors.SelectedRow else AppColors.Black
-                            val titleColor = if (isSelected) Color.White else Color(0xFFCCCCCC)
+                            val titleColor = if (isSelected) Color.White else if (b.isMissing) Color(0xFF888888) else Color(0xFFCCCCCC)
                             val subColor = if (isSelected) Color.White else AppColors.TextSecondary
                             val frac = (done.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+                            val tier = getBookTier(prefs, b.id)
 
                             Row(
                                 Modifier
@@ -387,7 +597,13 @@ fun LibraryScreen(
                                     .height(104.dp)
                                     .background(rowBg)
                                     .combinedClickable(
-                                        onClick = { onOpenBook(b) },
+                                        onClick = {
+                                            if (b.isMissing) {
+                                                showMissingDialogBook = b
+                                            } else {
+                                                onOpenBook(b)
+                                            }
+                                        },
                                         onLongClick = { selectedBook = b }
                                     ),
                                 verticalAlignment = Alignment.CenterVertically
@@ -419,7 +635,7 @@ fun LibraryScreen(
                                     verticalArrangement = Arrangement.SpaceBetween
                                 ) {
                                     Text(
-                                        b.title,
+                                        getBookDisplayTitle(prefs, b),
                                         color = titleColor,
                                         fontSize = 18.sp,
                                         lineHeight = 22.sp,
@@ -431,12 +647,48 @@ fun LibraryScreen(
                                     } else {
                                         fmtHm(total)
                                     }
-                                    Text(
-                                        rightText,
-                                        color = subColor,
-                                        fontSize = 14.sp,
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
                                         modifier = Modifier.align(Alignment.End)
-                                    )
+                                    ) {
+                                        if (b.isMissing) {
+                                            Surface(
+                                                color = Color(0x33FF0000),
+                                                border = BorderStroke(1.dp, Color(0xFFFF4444)),
+                                                shape = RoundedCornerShape(3.dp),
+                                                modifier = Modifier.padding(end = 6.dp)
+                                            ) {
+                                                Text(
+                                                    "Files Deleted",
+                                                    color = Color(0xFFFF6666),
+                                                    fontSize = 10.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                                                )
+                                            }
+                                        }
+                                        if (tier != null) {
+                                            Surface(
+                                                color = getTierColor(tier).copy(alpha = 0.2f),
+                                                border = BorderStroke(1.dp, getTierColor(tier)),
+                                                shape = RoundedCornerShape(3.dp),
+                                                modifier = Modifier.padding(end = 6.dp)
+                                            ) {
+                                                Text(
+                                                    tier,
+                                                    color = getTierColor(tier),
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                                )
+                                            }
+                                        }
+                                        Text(
+                                            rightText,
+                                            color = subColor,
+                                            fontSize = 14.sp
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -810,16 +1062,22 @@ fun BookContextMenuDialog(
     prefs: SharedPreferences,
     onClose: () -> Unit,
     onDownloadCover: () -> Unit,
+    onSetTier: () -> Unit,
+    onEditLength: () -> Unit,
+    onEditMetadata: () -> Unit,
+    onManageFiles: () -> Unit,
+    onRemoveFromLibrary: () -> Unit,
     onCoverUpdated: () -> Unit
 ) {
     val ctx = LocalContext.current
     val hasCustom = remember(book.id) { CoverManager.hasCustomCover(ctx, book.id) }
+    val currentTier = remember(book.id) { getBookTier(prefs, book.id) }
 
     Dialog(onDismissRequest = onClose) {
         Surface(color = AppColors.DialogBg, shape = RoundedCornerShape(4.dp)) {
             Column(Modifier.fillMaxWidth().padding(20.dp)) {
                 Text(
-                    book.title,
+                    getBookDisplayTitle(prefs, book),
                     color = Color.White,
                     fontSize = 18.sp,
                     fontWeight = FontWeight.Medium,
@@ -850,6 +1108,24 @@ fun BookContextMenuDialog(
 
                 HorizontalDivider(Modifier.padding(vertical = 8.dp), color = AppColors.Divider)
 
+                ContextMenuItem("Set rank / tier (${currentTier ?: "Unranked"})") {
+                    onSetTier()
+                }
+
+                if (book.files.size > 1) {
+                    ContextMenuItem("Manage parts & reorder (${book.files.size} parts)") {
+                        onManageFiles()
+                    }
+                }
+
+                ContextMenuItem("Edit M4B metadata") {
+                    onEditMetadata()
+                }
+
+                ContextMenuItem("Edit audiobook length") {
+                    onEditLength()
+                }
+
                 ContextMenuItem("Download cover image") {
                     onDownloadCover()
                 }
@@ -862,10 +1138,200 @@ fun BookContextMenuDialog(
                     }
                 }
 
+                HorizontalDivider(Modifier.padding(vertical = 8.dp), color = AppColors.Divider)
+
+                ContextMenuItem("Remove from library") {
+                    onRemoveFromLibrary()
+                }
+
                 Spacer(Modifier.height(8.dp))
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                     TextButton(onClick = onClose) {
                         Text("CANCEL", color = AppColors.Cyan)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun TierSelectorDialog(
+    book: Book,
+    prefs: SharedPreferences,
+    onClose: () -> Unit,
+    onUpdated: () -> Unit
+) {
+    val tiers = listOf("S+", "S", "A", "B", "C", "D", "E", "F")
+    val currentTier = remember(book.id) { getBookTier(prefs, book.id) }
+
+    Dialog(onDismissRequest = onClose) {
+        Surface(color = AppColors.DialogBg, shape = RoundedCornerShape(4.dp)) {
+            Column(Modifier.fillMaxWidth().padding(20.dp)) {
+                Text("Select Rank / Tier", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Medium)
+                Spacer(Modifier.height(8.dp))
+                Text(book.title, color = AppColors.TextSecondary, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Spacer(Modifier.height(16.dp))
+
+                LazyRow(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(tiers) { t ->
+                        val isSelected = currentTier?.equals(t, ignoreCase = true) == true
+                        Surface(
+                            color = if (isSelected) getTierColor(t) else AppColors.Black,
+                            border = BorderStroke(1.dp, getTierColor(t)),
+                            shape = RoundedCornerShape(6.dp),
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clickable {
+                                    prefs.edit().putString("tier_${book.id}", t).apply()
+                                    onUpdated()
+                                    onClose()
+                                }
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(
+                                    t,
+                                    color = if (isSelected) Color.Black else getTierColor(t),
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(16.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    TextButton(onClick = {
+                        prefs.edit().remove("tier_${book.id}").apply()
+                        onUpdated()
+                        onClose()
+                    }) {
+                        Text("CLEAR RANK", color = Color(0xFFFF6666))
+                    }
+                    TextButton(onClick = onClose) {
+                        Text("CANCEL", color = AppColors.Cyan)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun EditLengthDialog(
+    book: Book,
+    prefs: SharedPreferences,
+    onClose: () -> Unit,
+    onUpdated: () -> Unit
+) {
+    val totalMs = remember(book) { book.durs.sum() }
+    val initialHours = (totalMs / 3600_000L).toString()
+    val initialMinutes = ((totalMs % 3600_000L) / 60_000L).toString()
+    val initialSeconds = ((totalMs % 60_000L) / 1000L).toString()
+
+    var hours by remember { mutableStateOf(if (initialHours == "0") "" else initialHours) }
+    var minutes by remember { mutableStateOf(if (initialMinutes == "0") "" else initialMinutes) }
+    var seconds by remember { mutableStateOf(if (initialSeconds == "0") "" else initialSeconds) }
+
+    Dialog(onDismissRequest = onClose) {
+        Surface(color = AppColors.DialogBg, shape = RoundedCornerShape(4.dp)) {
+            Column(Modifier.fillMaxWidth().padding(20.dp)) {
+                Text("Edit Audiobook Length", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Medium)
+                Spacer(Modifier.height(6.dp))
+                Text(book.title, color = AppColors.TextSecondary, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Spacer(Modifier.height(16.dp))
+
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = hours,
+                        onValueChange = { hours = it.filter { c -> c.isDigit() } },
+                        label = { Text("Hours") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = minutes,
+                        onValueChange = { minutes = it.filter { c -> c.isDigit() } },
+                        label = { Text("Minutes") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = seconds,
+                        onValueChange = { seconds = it.filter { c -> c.isDigit() } },
+                        label = { Text("Seconds") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                val parsedH = hours.toLongOrNull() ?: 0L
+                val parsedM = minutes.toLongOrNull() ?: 0L
+                val parsedS = seconds.toLongOrNull() ?: 0L
+                val previewMs = (parsedH * 3600L + parsedM * 60L + parsedS) * 1000L
+
+                Spacer(Modifier.height(12.dp))
+                Text("Length preview: ${fmtHm(previewMs)}", color = AppColors.Cyan, fontSize = 14.sp)
+
+                Spacer(Modifier.height(16.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    TextButton(onClick = onClose) {
+                        Text("CANCEL", color = AppColors.TextSecondary)
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    TextButton(onClick = {
+                        if (previewMs > 0L) {
+                            prefs.edit().putLong("custom_dur_${book.id}", previewMs).apply()
+                            if (book.files.isNotEmpty()) {
+                                prefs.edit().putLong("dur_${book.files.first()}", previewMs).apply()
+                            }
+                        } else {
+                            prefs.edit().remove("custom_dur_${book.id}").apply()
+                        }
+                        onUpdated()
+                        onClose()
+                    }) {
+                        Text("SAVE", color = AppColors.Cyan)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun MissingBookDialog(
+    book: Book,
+    prefs: SharedPreferences,
+    onClose: () -> Unit,
+    onRemove: () -> Unit
+) {
+    val tier = remember(book.id) { getBookTier(prefs, book.id) }
+
+    Dialog(onDismissRequest = onClose) {
+        Surface(color = AppColors.DialogBg, shape = RoundedCornerShape(4.dp)) {
+            Column(Modifier.fillMaxWidth().padding(20.dp)) {
+                Text("Files Missing on Storage", color = Color(0xFFFF6666), fontSize = 19.sp, fontWeight = FontWeight.Medium)
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    "The audio files for \u201c${book.title}\u201d were removed or unmounted from storage.\n\n" +
+                        "Your listening progress, statistics, custom length, and tier ranking (${tier ?: "Unranked"}) are fully preserved.",
+                    color = AppColors.TextPrimary,
+                    fontSize = 14.sp,
+                    lineHeight = 20.sp
+                )
+                Spacer(Modifier.height(16.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    TextButton(onClick = onRemove) {
+                        Text("REMOVE FROM LIBRARY", color = Color(0xFFFF6666))
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    TextButton(onClick = onClose) {
+                        Text("KEEP IN LIBRARY", color = AppColors.Cyan)
                     }
                 }
             }
@@ -1080,5 +1546,713 @@ private fun AsyncUrlImage(url: String, modifier: Modifier = Modifier) {
     Box(modifier, contentAlignment = Alignment.Center) {
         bmp?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
             ?: CircularProgressIndicator(Modifier.size(24.dp), color = AppColors.Cyan, strokeWidth = 2.dp)
+    }
+}
+
+fun getBookDisplayTitle(prefs: SharedPreferences, book: Book): String {
+    val customTitle = prefs.getString("meta_title_${book.id}", null)
+    return if (!customTitle.isNullOrBlank()) customTitle else book.title
+}
+
+@Composable
+fun M4bMetadataEditorDialog(
+    book: Book,
+    prefs: SharedPreferences,
+    onClose: () -> Unit,
+    onUpdated: () -> Unit
+) {
+    val ctx = LocalContext.current
+    var title by remember { mutableStateOf(prefs.getString("meta_title_${book.id}", book.title).orEmpty()) }
+    var author by remember { mutableStateOf(prefs.getString("meta_artist_${book.id}", "").orEmpty()) }
+    var album by remember { mutableStateOf(prefs.getString("meta_album_${book.id}", "").orEmpty()) }
+    var genre by remember { mutableStateOf(prefs.getString("meta_genre_${book.id}", "").orEmpty()) }
+    var year by remember { mutableStateOf(prefs.getString("meta_year_${book.id}", "").orEmpty()) }
+
+    var isSaving by remember { mutableStateOf(false) }
+    var statusText by remember { mutableStateOf("") }
+    val scope = rememberCoroutineScope()
+
+    LaunchedEffect(book.id) {
+        if (author.isEmpty() && book.files.isNotEmpty()) {
+            withContext(Dispatchers.IO) {
+                try {
+                    val m = MediaMetadataRetriever()
+                    m.setDataSource(ctx, book.files.first())
+                    val a: String? = m.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)
+                        ?: m.extractMetadata(MediaMetadataRetriever.METADATA_KEY_AUTHOR)
+                    val alb: String? = m.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM)
+                    val g: String? = m.extractMetadata(MediaMetadataRetriever.METADATA_KEY_GENRE)
+                    val y: String? = m.extractMetadata(MediaMetadataRetriever.METADATA_KEY_YEAR)
+                    m.release()
+                    withContext(Dispatchers.Main) {
+                        if (a != null && author.isEmpty()) author = a
+                        if (alb != null && album.isEmpty()) album = alb
+                        if (g != null && genre.isEmpty()) genre = g
+                        if (y != null && year.isEmpty()) year = y
+                    }
+                } catch (_: Exception) {}
+            }
+        }
+    }
+
+    Dialog(onDismissRequest = onClose) {
+        Surface(color = AppColors.DialogBg, shape = RoundedCornerShape(4.dp)) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(20.dp)
+                    .verticalScroll(rememberScrollState())
+            ) {
+                Text("M4B Metadata Editor", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Medium)
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    if (book.files.isNotEmpty()) DocumentFile.fromSingleUri(ctx, book.files.first())?.name ?: book.title else book.title,
+                    color = AppColors.TextSecondary,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(Modifier.height(14.dp))
+
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { title = it },
+                    label = { Text("Title / Audiobook Name") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(8.dp))
+
+                OutlinedTextField(
+                    value = author,
+                    onValueChange = { author = it },
+                    label = { Text("Author / Artist") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(8.dp))
+
+                OutlinedTextField(
+                    value = album,
+                    onValueChange = { album = it },
+                    label = { Text("Book Series / Album") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(8.dp))
+
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = genre,
+                        onValueChange = { genre = it },
+                        label = { Text("Genre") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = year,
+                        onValueChange = { year = it },
+                        label = { Text("Year") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                if (statusText.isNotEmpty()) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(statusText, color = AppColors.Cyan, fontSize = 12.sp)
+                }
+
+                Spacer(Modifier.height(16.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    TextButton(onClick = onClose, enabled = !isSaving) {
+                        Text("CANCEL", color = AppColors.TextSecondary)
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    TextButton(
+                        onClick = {
+                            isSaving = true
+                            statusText = "Saving metadata…"
+                            scope.launch {
+                                withContext(Dispatchers.IO) {
+                                    val ed = prefs.edit()
+                                    if (title.isNotBlank()) ed.putString("meta_title_${book.id}", title.trim())
+                                    else ed.remove("meta_title_${book.id}")
+
+                                    if (author.isNotBlank()) ed.putString("meta_artist_${book.id}", author.trim())
+                                    else ed.remove("meta_artist_${book.id}")
+
+                                    if (album.isNotBlank()) ed.putString("meta_album_${book.id}", album.trim())
+                                    else ed.remove("meta_album_${book.id}")
+
+                                    if (genre.isNotBlank()) ed.putString("meta_genre_${book.id}", genre.trim())
+                                    else ed.remove("meta_genre_${book.id}")
+
+                                    if (year.isNotBlank()) ed.putString("meta_year_${book.id}", year.trim())
+                                    else ed.remove("meta_year_${book.id}")
+
+                                    ed.apply()
+                                }
+                                isSaving = false
+                                onUpdated()
+                                onClose()
+                            }
+                        },
+                        enabled = !isSaving
+                    ) {
+                        Text("SAVE", color = AppColors.Cyan)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun TierListScreen(
+    books: List<Book>,
+    prefs: SharedPreferences,
+    onOpenBook: (Book) -> Unit,
+    onRefresh: () -> Unit,
+    onBack: () -> Unit
+) {
+    val tierListOrder = listOf("S+", "S", "A", "B", "C", "D", "E", "F", "UNRANKED")
+    var selectedBook by remember { mutableStateOf<Book?>(null) }
+    var coverSearchBook by remember { mutableStateOf<Book?>(null) }
+    var showTierSelectorBook by remember { mutableStateOf<Book?>(null) }
+    var showEditLengthBook by remember { mutableStateOf<Book?>(null) }
+    var showMetadataEditBook by remember { mutableStateOf<Book?>(null) }
+    var showFilesManagerBook by remember { mutableStateOf<Book?>(null) }
+    var coverVersion by remember { mutableIntStateOf(0) }
+
+    val booksByTier = remember(books, coverVersion) {
+        val map = mutableMapOf<String, MutableList<Book>>()
+        for (t in tierListOrder) map[t] = mutableListOf()
+        for (b in books) {
+            val t = getBookTier(prefs, b.id)?.uppercase() ?: "UNRANKED"
+            map.getOrPut(t) { mutableListOf() }.add(b)
+        }
+        map
+    }
+
+    if (selectedBook != null) {
+        BookContextMenuDialog(
+            book = selectedBook!!,
+            prefs = prefs,
+            onClose = { selectedBook = null },
+            onDownloadCover = {
+                val b = selectedBook!!
+                selectedBook = null
+                coverSearchBook = b
+            },
+            onSetTier = {
+                val b = selectedBook!!
+                selectedBook = null
+                showTierSelectorBook = b
+            },
+            onEditLength = {
+                val b = selectedBook!!
+                selectedBook = null
+                showEditLengthBook = b
+            },
+            onEditMetadata = {
+                val b = selectedBook!!
+                selectedBook = null
+                showMetadataEditBook = b
+            },
+            onManageFiles = {
+                val b = selectedBook!!
+                selectedBook = null
+                showFilesManagerBook = b
+            },
+            onRemoveFromLibrary = {
+                selectedBook = null
+                onRefresh()
+            },
+            onCoverUpdated = {
+                coverVersion++
+                onRefresh()
+            }
+        )
+    }
+
+    if (showTierSelectorBook != null) {
+        TierSelectorDialog(
+            book = showTierSelectorBook!!,
+            prefs = prefs,
+            onClose = { showTierSelectorBook = null },
+            onUpdated = {
+                coverVersion++
+                onRefresh()
+            }
+        )
+    }
+
+    if (showEditLengthBook != null) {
+        EditLengthDialog(
+            book = showEditLengthBook!!,
+            prefs = prefs,
+            onClose = { showEditLengthBook = null },
+            onUpdated = {
+                coverVersion++
+                onRefresh()
+            }
+        )
+    }
+
+    if (showMetadataEditBook != null) {
+        M4bMetadataEditorDialog(
+            book = showMetadataEditBook!!,
+            prefs = prefs,
+            onClose = { showMetadataEditBook = null },
+            onUpdated = {
+                coverVersion++
+                onRefresh()
+            }
+        )
+    }
+
+    if (showFilesManagerBook != null) {
+        BookFilesManagerDialog(
+            book = showFilesManagerBook!!,
+            prefs = prefs,
+            onClose = { showFilesManagerBook = null },
+            onUpdated = {
+                coverVersion++
+                onRefresh()
+            }
+        )
+    }
+
+    if (coverSearchBook != null) {
+        CoverDownloaderDialog(
+            book = coverSearchBook!!,
+            onClose = { coverSearchBook = null },
+            onCoverUpdated = {
+                coverVersion++
+                onRefresh()
+            }
+        )
+    }
+
+    Column(
+        Modifier
+            .fillMaxSize()
+            .background(AppColors.Black)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+    ) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .height(56.dp)
+                .padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(onClick = onBack) { BackArrowIcon() }
+            Text(
+                "Tier List Ranking",
+                color = AppColors.TextPrimary,
+                fontSize = 20.sp,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier.weight(1f).padding(start = 8.dp)
+            )
+        }
+        HorizontalDivider(color = AppColors.Divider, thickness = 1.dp)
+
+        LazyColumn(
+            Modifier
+                .fillMaxSize()
+                .padding(vertical = 8.dp)
+        ) {
+            items(tierListOrder) { tierKey ->
+                val list = booksByTier[tierKey].orEmpty()
+                if (list.isNotEmpty()) {
+                    val tierColor = if (tierKey == "UNRANKED") Color.Gray else getTierColor(tierKey)
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 6.dp)
+                    ) {
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Surface(
+                                color = tierColor.copy(alpha = 0.25f),
+                                border = BorderStroke(1.dp, tierColor),
+                                shape = RoundedCornerShape(4.dp)
+                            ) {
+                                Text(
+                                    tierKey,
+                                    color = tierColor,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
+                                )
+                            }
+                            Spacer(Modifier.width(10.dp))
+                            Text(
+                                "${list.size} book${if (list.size > 1) "s" else ""}",
+                                color = AppColors.TextSecondary,
+                                fontSize = 13.sp
+                            )
+                        }
+
+                        LazyRow(
+                            Modifier.fillMaxWidth(),
+                            contentPadding = PaddingValues(horizontal = 16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            items(list, key = { it.id }) { b ->
+                                val title = getBookDisplayTitle(prefs, b)
+                                Column(
+                                    Modifier
+                                        .width(100.dp)
+                                        .combinedClickable(
+                                            onClick = { onOpenBook(b) },
+                                            onLongClick = { selectedBook = b }
+                                        )
+                                ) {
+                                    Box(Modifier.size(100.dp, 120.dp)) {
+                                        Cover(b.id, b.files.first(), Modifier.fillMaxSize(), key = coverVersion)
+                                        if (b.isMissing) {
+                                            Surface(
+                                                color = Color(0xCC000000),
+                                                modifier = Modifier.fillMaxSize()
+                                            ) {
+                                                Box(contentAlignment = Alignment.Center) {
+                                                    Text(
+                                                        "DELETED",
+                                                        color = Color(0xFFFF4444),
+                                                        fontSize = 11.sp,
+                                                        fontWeight = FontWeight.Bold
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                    Spacer(Modifier.height(4.dp))
+                                    Text(
+                                        title,
+                                        color = if (b.isMissing) Color(0xFF888888) else Color.White,
+                                        fontSize = 12.sp,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        HorizontalDivider(color = AppColors.Divider, thickness = 0.5.dp)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun FolderContextMenuDialog(
+    folder: LibraryEntry.FolderEntry,
+    prefs: SharedPreferences,
+    onClose: () -> Unit,
+    onDownloadCover: () -> Unit,
+    onCoverUpdated: () -> Unit
+) {
+    val ctx = LocalContext.current
+    val hasCustom = remember(folder.id) { CoverManager.hasFolderCover(ctx, folder.id) }
+
+    Dialog(onDismissRequest = onClose) {
+        Surface(color = AppColors.DialogBg, shape = RoundedCornerShape(4.dp)) {
+            Column(Modifier.fillMaxWidth().padding(20.dp)) {
+                Text(
+                    folder.name,
+                    color = Color.White,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(Modifier.height(16.dp))
+
+                ContextMenuItem("Download cover image for folder") {
+                    onDownloadCover()
+                }
+
+                if (hasCustom) {
+                    ContextMenuItem("Reset to default folder icon") {
+                        CoverManager.removeFolderCover(ctx, folder.id)
+                        onCoverUpdated()
+                        onClose()
+                    }
+                }
+
+                Spacer(Modifier.height(8.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    TextButton(onClick = onClose) {
+                        Text("CANCEL", color = AppColors.Cyan)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun BookFilesManagerDialog(
+    book: Book,
+    prefs: SharedPreferences,
+    onClose: () -> Unit,
+    onUpdated: () -> Unit
+) {
+    val ctx = LocalContext.current
+    val orderedBook = remember(book) { getOrderedBook(prefs, book) }
+    val files = remember { orderedBook.files.toMutableStateList() }
+    val durs = remember { orderedBook.durs.toMutableStateList() }
+    var selectedFileUri by remember { mutableStateOf<Uri?>(null) }
+    var showFileEditor by remember { mutableStateOf(false) }
+
+    if (showFileEditor && selectedFileUri != null) {
+        FileItemEditorDialog(
+            fileUri = selectedFileUri!!,
+            book = book,
+            prefs = prefs,
+            onClose = { showFileEditor = false; selectedFileUri = null },
+            onUpdated = onUpdated
+        )
+    }
+
+    Dialog(onDismissRequest = onClose) {
+        Surface(color = AppColors.DialogBg, shape = RoundedCornerShape(4.dp)) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(20.dp)
+                    .heightIn(max = 480.dp)
+            ) {
+                Text(
+                    "Manage Parts & Reorder",
+                    color = Color.White,
+                    fontSize = 19.sp,
+                    fontWeight = FontWeight.Medium
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    book.title,
+                    color = AppColors.TextSecondary,
+                    fontSize = 13.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(Modifier.height(12.dp))
+
+                LazyColumn(
+                    Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    itemsIndexed(files) { idx, uri ->
+                        val fileName = DocumentFile.fromSingleUri(ctx, uri)?.name ?: "Part ${idx + 1}"
+                        val fileTier = prefs.getString("tier_$uri", null)
+                        val fileTitle = prefs.getString("meta_title_$uri", fileName)
+
+                        Surface(
+                            color = AppColors.Black,
+                            border = BorderStroke(1.dp, AppColors.Divider),
+                            shape = RoundedCornerShape(4.dp)
+                        ) {
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .padding(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        fileTitle ?: fileName,
+                                        color = AppColors.TextPrimary,
+                                        fontSize = 14.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            fmtHm(durs.getOrElse(idx) { 0L }),
+                                            color = AppColors.TextSecondary,
+                                            fontSize = 12.sp
+                                        )
+                                        if (fileTier != null) {
+                                            Spacer(Modifier.width(6.dp))
+                                            Surface(
+                                                color = getTierColor(fileTier).copy(alpha = 0.2f),
+                                                shape = RoundedCornerShape(2.dp)
+                                            ) {
+                                                Text(
+                                                    fileTier,
+                                                    color = getTierColor(fileTier),
+                                                    fontSize = 10.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
+                                Row {
+                                    IconButton(
+                                        onClick = {
+                                            selectedFileUri = uri
+                                            showFileEditor = true
+                                        },
+                                        modifier = Modifier.size(32.dp)
+                                    ) {
+                                        Text("✎", color = AppColors.Cyan, fontSize = 14.sp)
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            if (idx > 0) {
+                                                val u = files.removeAt(idx)
+                                                val d = durs.removeAt(idx)
+                                                files.add(idx - 1, u)
+                                                durs.add(idx - 1, d)
+                                            }
+                                        },
+                                        enabled = idx > 0,
+                                        modifier = Modifier.size(32.dp)
+                                    ) {
+                                        Text("▲", color = if (idx > 0) AppColors.TextPrimary else AppColors.TextMuted, fontSize = 12.sp)
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            if (idx < files.lastIndex) {
+                                                val u = files.removeAt(idx)
+                                                val d = durs.removeAt(idx)
+                                                files.add(idx + 1, u)
+                                                durs.add(idx + 1, d)
+                                            }
+                                        },
+                                        enabled = idx < files.lastIndex,
+                                        modifier = Modifier.size(32.dp)
+                                    ) {
+                                        Text("▼", color = if (idx < files.lastIndex) AppColors.TextPrimary else AppColors.TextMuted, fontSize = 12.sp)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(12.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    TextButton(onClick = onClose) {
+                        Text("CANCEL", color = AppColors.TextSecondary)
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    TextButton(
+                        onClick = {
+                            val orderStr = files.map { it.toString() }.joinToString(",")
+                            prefs.edit().putString("file_order_${book.id}", orderStr).apply()
+                            onUpdated()
+                            onClose()
+                        }
+                    ) {
+                        Text("SAVE ORDER", color = AppColors.Cyan)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun FileItemEditorDialog(
+    fileUri: Uri,
+    book: Book,
+    prefs: SharedPreferences,
+    onClose: () -> Unit,
+    onUpdated: () -> Unit
+) {
+    val ctx = LocalContext.current
+    val defaultName = DocumentFile.fromSingleUri(ctx, fileUri)?.name?.substringBeforeLast('.') ?: "Part"
+    var title by remember { mutableStateOf(prefs.getString("meta_title_$fileUri", defaultName).orEmpty()) }
+    var tier by remember { mutableStateOf(prefs.getString("tier_$fileUri", "").orEmpty()) }
+    val tiers = listOf("S+", "S", "A", "B", "C", "D", "E", "F")
+
+    Dialog(onDismissRequest = onClose) {
+        Surface(color = AppColors.DialogBg, shape = RoundedCornerShape(4.dp)) {
+            Column(Modifier.fillMaxWidth().padding(20.dp)) {
+                Text("Edit Part / File", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Medium)
+                Spacer(Modifier.height(12.dp))
+
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { title = it },
+                    label = { Text("Part Title") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(16.dp))
+
+                Text("Rank / Tier:", color = AppColors.TextPrimary, fontSize = 14.sp)
+                Spacer(Modifier.height(8.dp))
+                LazyRow(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    items(tiers) { t ->
+                        val isSelected = tier.equals(t, ignoreCase = true)
+                        Surface(
+                            color = if (isSelected) getTierColor(t) else AppColors.Black,
+                            border = BorderStroke(1.dp, getTierColor(t)),
+                            shape = RoundedCornerShape(4.dp),
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clickable {
+                                    tier = if (tier == t) "" else t
+                                }
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(
+                                    t,
+                                    color = if (isSelected) Color.Black else getTierColor(t),
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(20.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    TextButton(onClick = onClose) {
+                        Text("CANCEL", color = AppColors.TextSecondary)
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    TextButton(
+                        onClick = {
+                            val ed = prefs.edit()
+                            if (title.isNotBlank()) ed.putString("meta_title_$fileUri", title.trim())
+                            else ed.remove("meta_title_$fileUri")
+
+                            if (tier.isNotBlank()) ed.putString("tier_$fileUri", tier)
+                            else ed.remove("tier_$fileUri")
+
+                            ed.apply()
+                            onUpdated()
+                            onClose()
+                        }
+                    ) {
+                        Text("SAVE", color = AppColors.Cyan)
+                    }
+                }
+            }
+        }
     }
 }

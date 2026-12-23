@@ -59,7 +59,8 @@ fun loadChapters(ctx: Context, book: Book, prefs: SharedPreferences): List<Chapt
 
     for (i in book.files.indices) {
         val uri = book.files[i]
-        val fileDur = book.durs.getOrElse(i) { 0L }
+        val rawDur = book.durs.getOrElse(i) { 0L }
+        val fileDur = if (rawDur > 0L) rawDur else getAudioDurationMs(ctx, uri)
         val ext = DocumentFile.fromSingleUri(ctx, uri)?.name?.substringAfterLast('.', "")?.lowercase().orEmpty()
         val mime = ctx.contentResolver.getType(uri).orEmpty().lowercase()
 

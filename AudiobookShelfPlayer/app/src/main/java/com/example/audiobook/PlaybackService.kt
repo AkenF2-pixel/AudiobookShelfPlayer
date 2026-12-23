@@ -105,6 +105,19 @@ class PlaybackService : MediaSessionService() {
     private fun savePosition() {
         val id = prefs.getString("cur_id", null) ?: return
         if (playedId != id) return // only track books actually played this session
+        try {
+            val duration = exo.duration
+            val currentMediaItem = exo.currentMediaItem
+            if (duration > 0L && currentMediaItem != null) {
+                val uriStr = currentMediaItem.localConfiguration?.uri?.toString()
+                if (uriStr != null) {
+                    val cachedDur = prefs.getLong("dur_$uriStr", -1L)
+                    if (cachedDur <= 0L || cachedDur < 1000L) {
+                        prefs.edit().putLong("dur_$uriStr", duration).apply()
+                    }
+                }
+            }
+        } catch (_: Exception) {}
         prefs.edit().putString("pos_$id", "${exo.currentMediaItemIndex}:${exo.currentPosition}")
             .putString("last", id).apply()
     }

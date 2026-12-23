@@ -1,5 +1,6 @@
 package com.example.audiobook
 
+import android.content.SharedPreferences
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.darkColorScheme
@@ -58,10 +59,40 @@ fun fmtHms(ms: Long): String {
 }
 
 fun fmtHm(ms: Long): String {
-    val totalMin = (ms / 60_000).coerceAtLeast(0)
+    if (ms <= 0L) return "0m"
+    val totalSec = ms / 1000
+    if (totalSec < 60) return "<1m"
+    val totalMin = totalSec / 60
     val h = totalMin / 60
     val m = totalMin % 60
     return if (h > 0) "%dh:%02dm".format(h, m) else "%dm".format(m)
+}
+
+fun getBookTier(prefs: SharedPreferences, bookId: String): String? =
+    prefs.getString("tier_$bookId", null)?.takeIf { it.isNotBlank() }
+
+fun getTierColor(tier: String): Color = when (tier.uppercase()) {
+    "S+" -> Color(0xFFFFD700) // Gold
+    "S"  -> Color(0xFFFFAB00) // Deep Amber
+    "A"  -> Color(0xFF4CAF50) // Green
+    "B"  -> Color(0xFF2196F3) // Blue
+    "C"  -> Color(0xFF00BCD4) // Cyan
+    "D"  -> Color(0xFF9C27B0) // Purple
+    "E"  -> Color(0xFFFF9800) // Orange
+    "F"  -> Color(0xFFF44336) // Red
+    else -> Color.Gray
+}
+
+fun getTierOrder(tier: String?): Int = when (tier?.uppercase()) {
+    "S+" -> 1
+    "S"  -> 2
+    "A"  -> 3
+    "B"  -> 4
+    "C"  -> 5
+    "D"  -> 6
+    "E"  -> 7
+    "F"  -> 8
+    else -> 99
 }
 
 @Composable
